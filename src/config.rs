@@ -68,7 +68,12 @@ lazy_static::lazy_static! {
     static ref ONLINE: Mutex<HashMap<String, i64>> = Default::default();
     pub static ref PROD_RENDEZVOUS_SERVER: RwLock<String> = RwLock::new("".to_owned());
     pub static ref EXE_RENDEZVOUS_SERVER: RwLock<String> = Default::default();
-    pub static ref APP_NAME: RwLock<String> = RwLock::new("RCSRemoteAccess".to_owned());
+    // RCS: APP_NAME is overridable at build time (env RCS_APP_NAME) so the same source
+    // produces the normal flavour ("RCSRemoteAccess") and the host-only flavour
+    // ("RCSRemoteHost"). Each name gets its own config dir and Windows service name, so a
+    // machine can run both side by side. See is_host_flavor().
+    pub static ref APP_NAME: RwLock<String> =
+        RwLock::new(option_env!("RCS_APP_NAME").unwrap_or("RCSRemoteAccess").to_owned());
     static ref KEY_PAIR: Mutex<Option<KeyPair>> = Default::default();
     static ref USER_DEFAULT_CONFIG: RwLock<(UserDefaultConfig, Instant)> = RwLock::new((UserDefaultConfig::load(), Instant::now()));
     pub static ref NEW_STORED_PEER_CONFIG: Mutex<HashSet<String>> = Default::default();
@@ -134,6 +139,15 @@ pub fn is_service_ipc_postfix(postfix: &str) -> bool {
 // Keep Linux/macOS IPC parent directory rules in one place to avoid drift between
 // `ipc_path()` and Unix `ipc_path_for_uid()`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+// RCS host-only flavour. Keyed off the compile-time build name so it cannot be flipped at
+// runtime by config. When true: the app accepts incoming connections only (no outgoing UI
+// and the connect path is blocked), defaults to a permanent (master) password with
+// auto-accept, and autoruns as a service/on boot. Set by CI via RCS_APP_NAME=RCSRemoteHost.
+#[inline]
+pub fn is_host_flavor() -> bool {
+    option_env!("RCS_APP_NAME") == Some("RCSRemoteHost")
+}
+
 #[inline]
 fn ipc_parent_dir_for_uid(uid: u32, postfix: &str) -> String {
     let app_name = APP_NAME.read().unwrap().clone();
@@ -2870,6 +2884,12 @@ fn is_option_can_save(
 
 #[inline]
 pub fn is_incoming_only() -> bool {
+    // RCS host-only flavour is an incoming-only build: lights up every upstream incoming-only
+    // path (home UI hides the connect pane, the connect path is refused, window sizing).
+    // Compile-time, so it cannot be changed at runtime.
+    if is_host_flavor() {
+        return true;
+    }
     HARD_SETTINGS
         .read()
         .unwrap()
